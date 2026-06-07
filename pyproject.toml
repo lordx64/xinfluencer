@@ -54,9 +54,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/your-org/xinfluencer"
-Repository = "https://github.com/your-org/xinfluencer"
-Issues = "https://github.com/your-org/xinfluencer/issues"
+Homepage = "https://github.com/lordx64/xinfluencer"
+Repository = "https://github.com/lordx64/xinfluencer"
+Issues = "https://github.com/lordx64/xinfluencer/issues"
 
 [project.scripts]
 xinfluencer = "xinfluencer.cli:app"

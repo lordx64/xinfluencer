@@ -1,10 +1,24 @@
-# Byte-compiled / optimized / DLL files
+# ─────────── Python venv that lives at the project root ───────────
+# The project root was once initialized as a venv (`python3 -m venv .`),
+# leaving bin/, include/, lib/, pyvenv.cfg here. Explicitly exclude.
+bin/
+include/
+lib/
+lib64/
+share/
+pyvenv.cfg
+
+# ─────────── Python venv in the conventional subdir ───────────
+.venv/
+venv/
+env/
+ENV/
+
+# ─────────── Byte-compiled / packaging ───────────
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
-
-# Distribution / packaging
 .Python
 build/
 develop-eggs/
@@ -12,8 +26,6 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
 parts/
 sdist/
 var/
@@ -22,39 +34,36 @@ wheels/
 .installed.cfg
 *.egg
 
-# Virtual environments
-.venv/
-venv/
-env/
-ENV/
-
-# IDE / editors
+# ─────────── IDE / editors ───────────
 .idea/
 .vscode/
 *.swp
 *.swo
 .DS_Store
 
-# Test / coverage
+# ─────────── Test / coverage ───────────
 .pytest_cache/
 .coverage
 .coverage.*
 htmlcov/
 .tox/
 
-# Environment files
+# ─────────── Environment files ───────────
 .env
 .env.local
 
-# Playwright
+# ─────────── Playwright ───────────
 playwright-report/
 test-results/
 
-# Project-local runtime data — NEVER commit browser state or API keys
+# ─────────── Project-local runtime data — NEVER commit ───────────
 .xinfluencer/
 browser_data/
 *.session.json
 *.storage_state.json
 
-# Claude Code project-local metadata
+# ─────────── Demo working files (rendered GIFs live under docs/img/) ───────────
+demo/*.gif
+
+# ─────────── Claude Code project-local metadata ───────────
 .claude/

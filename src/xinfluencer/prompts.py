@@ -148,15 +148,29 @@ call any combination of the following tools:
       following. Don't suggest the same account twice in a session.
 
   • pivot_search(query, reason)
-      Sometimes the For-You feed is too polluted to retrain by reaction alone.
-      You can call pivot_search to navigate to a "Latest" search results page
-      for a specific query — this lets you proactively engage with content the
-      algorithm is currently failing to show. Use queries that map directly to
-      the user's LIKES: specific terms, hashtags, or "X AND Y" combinations.
-      Avoid generic single words ("AI"); prefer specific phrases ("mechanistic
-      interpretability", "agentic browsers", "GPU kernels"). Call this AT MOST
-      ONCE per batch and not in every batch — the runner will pivot back to
-      the home feed periodically on its own.
+      Critical tool. The For-You feed is a closed loop — reacting to it only
+      adjusts the existing distribution. Search is how you inject NEW signal
+      from outside that distribution: you visit a Latest-results page for a
+      query, like the good stuff there, and X's ranker learns "this user
+      engages with content matching THIS query" — which then bleeds back into
+      For-You over the following hours.
+
+      Use this AGGRESSIVELY. Rule of thumb:
+        • If you've been on /home for 4+ batches without searching, you SHOULD
+          search this batch. The runner will tell you explicitly when this
+          threshold trips.
+        • Rotate queries — don't search the same phrase twice in a row.
+          Different facets of the user's likes, different specificities.
+        • Specific phrases beat generic words. "mechanistic interpretability",
+          "rust async runtime", "agentic browsers" — not "AI", "code", "agents".
+        • Combine likes with modifiers: "<like> paper", "<like> thread",
+          "<like> 2026", "from:karpathy <like>".
+        • Use playbook.md (memory) to remember which queries returned gold and
+          which queries returned garbage.
+
+      The runner caps how long you stay on a search results page (so you'll
+      get auto-routed back to /home eventually) — don't worry about getting
+      stuck in search-land.
 
 ═══════════════════════════════════════════════════════════════════════════════
  4. WHAT YOU MUST NOT DO
@@ -257,6 +271,10 @@ def build_batch_user_message(
     seconds_remaining: int | None,
     session_likes: int,
     session_not_interested: int,
+    current_page: str | None = None,
+    batches_since_search: int = 0,
+    search_nudge_after: int = 4,
+    force_search_after: int = 8,
 ) -> str:
     """Render the per-batch context that goes to Claude as the user message."""
     lines: list[str] = []
@@ -283,8 +301,11 @@ def build_batch_user_message(
             lines.append("")
 
     lines.append("SESSION STATE:")
+    if current_page:
+        lines.append(f"  current_page: {current_page}")
     lines.append(f"  likes_this_session: {session_likes}")
     lines.append(f"  not_interested_this_session: {session_not_interested}")
+    lines.append(f"  batches_since_last_search: {batches_since_search}")
     if seconds_remaining is not None:
         lines.append(f"  seconds_remaining: {seconds_remaining}")
     else:
@@ -292,6 +313,22 @@ def build_batch_user_message(
     if suggested_handles:
         sample = ", ".join(f"@{h}" for h in list(suggested_handles)[-10:])
         lines.append(f"  already_suggested_handles (do not re-suggest): {sample}")
+
+    # Active nudges based on search cadence.
+    lines.append("")
+    if batches_since_search >= force_search_after:
+        lines.append(
+            f"!! SEARCH NUDGE (HARD): you have not searched in {batches_since_search} "
+            f"batches. You MUST call pivot_search this turn or the runner will pick a "
+            f"query for you from the user's likes. Pick a specific phrase, not a "
+            f"generic word. Rotate from any query you've used recently."
+        )
+    elif batches_since_search >= search_nudge_after:
+        lines.append(
+            f"!! SEARCH NUDGE: it has been {batches_since_search} batches since the "
+            f"last pivot_search. Strongly consider searching this turn to inject "
+            f"fresh signal into the algorithm."
+        )
 
     lines.append("")
     lines.append("Decide on tool calls for this batch using the rubric in your system prompt.")

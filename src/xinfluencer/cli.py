@@ -85,41 +85,15 @@ def main(
         return
 
     # ── normal path: unified Vex session ──
+    # /start is now handled in-session as a background task that shares the
+    # same browser, so we just enter the chat loop once.
     cfg = load_config()
     ints = load_interests()
     from xinfluencer.chat import run_session as run_chat_session
-    from xinfluencer.interactive import run_session as run_autonomous
 
-    while True:
-        result = asyncio.run(
-            run_chat_session(console=console, config=cfg, interests=ints, headless=headless)
-        )
-        if not result or not result.startswith("start"):
-            break
-
-        # /start was typed inside the session — kick off autonomous mode.
-        # Reload config/interests in case /init or /interests was used in the session.
-        cfg = load_config()
-        ints = load_interests()
-        if not cfg or not cfg.anthropic_api_key or not ints or (not ints.likes and not ints.dislikes):
-            console.print("[red]setup incomplete — back to chat to finish /init and /interests.[/]")
-            continue
-
-        _, _, dur = result.partition(":")
-        asyncio.run(
-            run_autonomous(
-                console=console,
-                config=cfg,
-                interests=ints,
-                duration=dur or None,
-                headless=headless,
-                dry_run=dry_run,
-            )
-        )
-        # After autonomous mode exits, drop back into chat so the user can
-        # review what happened or queue another action.
-        cfg = load_config()
-        ints = load_interests()
+    asyncio.run(
+        run_chat_session(console=console, config=cfg, interests=ints, headless=headless)
+    )
 
 
 # ───────────────────────────── hidden power-user subcommands ─────────────────────────────

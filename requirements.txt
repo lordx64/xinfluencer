@@ -1,0 +1,18 @@
+# Runtime dependencies for xinfluencer.
+#
+# These mirror the `dependencies` array in pyproject.toml. If you change one,
+# change both. We keep a plain requirements.txt around so that
+# `pip install -r requirements.txt` works for users who'd rather not install
+# the package itself in editable mode.
+#
+#   pip install -r requirements.txt
+#   playwright install chromium
+
+anthropic>=0.40.0
+playwright>=1.46.0
+typer>=0.12.0
+rich>=13.7.0
+pydantic>=2.7.0
+platformdirs>=4.2.0
+python-dotenv>=1.0.1
+prompt-toolkit>=3.0.47

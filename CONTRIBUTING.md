@@ -5,7 +5,7 @@ Thanks for considering a contribution! This project is alpha — there's plenty 
 ## Dev setup
 
 ```bash
-git clone https://github.com/your-org/xinfluencer.git
+git clone https://github.com/lordx64/xinfluencer.git
 cd xinfluencer
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"

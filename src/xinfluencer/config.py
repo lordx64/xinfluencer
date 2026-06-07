@@ -73,6 +73,12 @@ def load_config() -> Config | None:
             cfg.anthropic_api_key = env_key
         if env_model:
             cfg.model = env_model
+
+    # Defensive: a previous bad save (or a typo at the model prompt) could
+    # have written something like "no" here. Fall back to the default if it
+    # doesn't look like a Claude model id.
+    if cfg and (not cfg.model or not cfg.model.startswith("claude-")):
+        cfg.model = DEFAULT_MODEL
     return cfg
 
 

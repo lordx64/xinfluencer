@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from typing import Awaitable, Callable
 
 from anthropic import Anthropic
 from playwright.async_api import Page
@@ -66,6 +67,16 @@ class ActionCall:
     input: dict
 
 
+class _NullAsyncCM:
+    """`async with` no-op for the case where there is no shared lock."""
+
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *exc):
+        return False
+
+
 class XInfluencerAgent:
     def __init__(
         self,
@@ -74,59 +85,107 @@ class XInfluencerAgent:
         page: Page,
         *,
         dry_run: bool = False,
+        browser_lock: asyncio.Lock | None = None,
+        observer: Callable[[str], Awaitable[None]] | None = None,
     ):
         self.config = config
         self.interests = interests
         self.page = page
         self.dry_run = dry_run
+        # When running in parallel with chat mode, we share the browser page
+        # with the chat executor. The lock makes sure only one of us touches
+        # the DOM at a time. In standalone autonomous mode (--autorun) the
+        # lock is None and we never wait.
+        self.browser_lock = browser_lock
+        # Optional callback that gets one short string per noteworthy event.
+        # The chat REPL uses it to interleave autonomous status into the
+        # conversation; the standalone dashboard ignores it.
+        self.observer = observer
         self.client = Anthropic(api_key=config.anthropic_api_key)
         self.stats = AgentStats()
         self._on_search_batches = 0
         self._max_search_batches = 4
+        # Batches spent NOT on a search results page. When this gets high,
+        # we nudge Vex to pivot_search so the algorithm gets fresh input
+        # signal — not just home-feed reaction.
+        self._batches_since_search = 0
+        self._search_nudge_after = 4
+        self._force_search_after = 8
+
+    # ─────────────────────── lock helper ───────────────────────
+
+    def _browser(self):
+        """Returns an async context manager — the lock if shared, else a no-op."""
+        if self.browser_lock is not None:
+            return self.browser_lock
+        return _NullAsyncCM()
+
+    async def _emit(self, line: str) -> None:
+        if self.observer is not None:
+            try:
+                await self.observer(line)
+            except Exception:
+                pass
 
     # ─────────────────────── main loop ───────────────────────
 
     async def run(self, deadline_ts: float | None) -> None:
-        await goto_home(self.page)
-        await ensure_for_you_tab(self.page)
+        async with self._browser():
+            await goto_home(self.page)
+            await ensure_for_you_tab(self.page)
+        await self._emit("autonomous started")
 
         while True:
             if deadline_ts is not None and time.time() > deadline_ts:
+                await self._emit("autonomous finished (duration elapsed)")
                 return
             try:
                 await self._run_one_batch(deadline_ts)
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                await self._emit("autonomous cancelled")
                 raise
             except Exception as e:
                 self.stats.errors += 1
                 self.stats.push_action(f"[err] {type(e).__name__}: {e}")
+                await self._emit(f"err: {type(e).__name__}: {e}")
                 try:
-                    await scroll_feed(self.page, screens=1.0)
+                    async with self._browser():
+                        await scroll_feed(self.page, screens=1.0)
                 except Exception:
                     pass
 
     # ─────────────────────── batches ───────────────────────
 
     async def _run_one_batch(self, deadline_ts: float | None) -> None:
-        snaps = await read_visible_tweets(self.page, limit=8)
+        # Browser read — hold the lock just for this.
+        async with self._browser():
+            snaps = await read_visible_tweets(self.page, limit=8)
+            page_url = self.page.url
         self.stats.batches += 1
         self.stats.tweets_seen += len(snaps)
 
         if not snaps:
-            await scroll_feed(self.page, screens=1.2)
+            async with self._browser():
+                await scroll_feed(self.page, screens=1.2)
             return
 
         seconds_remaining = int(deadline_ts - time.time()) if deadline_ts is not None else None
+        on_search_page = "/search" in (page_url or "")
         user_msg = build_batch_user_message(
             snapshots=snaps,
             suggested_handles=self.stats.suggested_handles,
             seconds_remaining=seconds_remaining,
             session_likes=self.stats.likes,
             session_not_interested=self.stats.not_interested,
+            current_page=page_url,
+            batches_since_search=self._batches_since_search,
+            search_nudge_after=self._search_nudge_after,
+            force_search_after=self._force_search_after,
         )
 
         # System prompt is rebuilt every batch so an updated MEMORY.md is
-        # reflected immediately.
+        # reflected immediately. The Claude call doesn't touch the browser —
+        # we deliberately don't hold the lock during it, so chat can act.
         system = build_system_prompt(self.interests, chat_mode=False)
         actions, summary, pivot = await asyncio.to_thread(
             self._claude_turn, system, user_msg
@@ -135,21 +194,49 @@ class XInfluencerAgent:
         if summary:
             self.stats.last_summary = summary
 
-        await self._execute_actions(actions, snaps)
+        async with self._browser():
+            await self._execute_actions(actions, snaps)
 
-        # Next-navigation decision: pivot search > scroll > occasionally home.
-        if pivot:
-            await search(self.page, pivot)
-            self.stats.searches += 1
-            self._on_search_batches += 1
-            self.stats.push_action(f"[search] {pivot}")
-        else:
-            if self._on_search_batches >= self._max_search_batches:
-                await goto_home(self.page)
-                await ensure_for_you_tab(self.page)
-                self._on_search_batches = 0
-                self.stats.push_action("[nav] back to For-You")
-            await scroll_feed(self.page, screens=1.1)
+            # Hard fallback — Claude declined to search even though it's been a
+            # long time. Pick a query from the user's likes and force one in.
+            forced = False
+            if not pivot and self._batches_since_search >= self._force_search_after:
+                pivot = self._fallback_query()
+                forced = pivot is not None
+
+            if pivot:
+                await search(self.page, pivot)
+                self.stats.searches += 1
+                self._on_search_batches += 1
+                self._batches_since_search = 0
+                tag = "[search!forced]" if forced else "[search]"
+                self.stats.push_action(f"{tag} {pivot}")
+                await self._emit(f"batch {self.stats.batches}: pivot search → {pivot}")
+            else:
+                self._batches_since_search += 1
+                if self._on_search_batches >= self._max_search_batches:
+                    await goto_home(self.page)
+                    await ensure_for_you_tab(self.page)
+                    self._on_search_batches = 0
+                    self.stats.push_action("[nav] back to For-You")
+                    await self._emit(f"batch {self.stats.batches}: back to /home")
+                await scroll_feed(self.page, screens=1.1)
+
+        # One compact status emission per batch.
+        await self._emit(
+            f"batch {self.stats.batches}: "
+            f"likes={self.stats.likes} ni={self.stats.not_interested} "
+            f"sug={self.stats.follow_suggestions} searches={self.stats.searches}"
+        )
+
+    def _fallback_query(self) -> str | None:
+        """Pick a deterministic-ish search query from the user's likes when
+        Vex keeps forgetting to search. Rotates by session counters so we don't
+        hit the same query every time."""
+        likes = [t for t in (self.interests.likes or []) if t.strip()]
+        if not likes:
+            return None
+        return likes[self.stats.searches % len(likes)]
 
     # ─────────────────────── one multi-turn Claude exchange ───────────────────────
 
