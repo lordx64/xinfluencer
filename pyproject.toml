@@ -1,0 +1,74 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xinfluencer"
+version = "0.1.0"
+description = "AI agent that re-trains your X/Twitter For-You algorithm by browsing on your behalf with Claude + Playwright."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "xinfluencer contributors" }]
+keywords = [
+  "ai-agent",
+  "claude",
+  "anthropic",
+  "playwright",
+  "twitter",
+  "x",
+  "algorithm",
+  "automation",
+  "cli",
+  "recommender-system",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Internet :: WWW/HTTP :: Browsers",
+  "Topic :: Utilities",
+]
+dependencies = [
+  "anthropic>=0.40.0",
+  "playwright>=1.46.0",
+  "typer>=0.12.0",
+  "rich>=13.7.0",
+  "pydantic>=2.7.0",
+  "platformdirs>=4.2.0",
+  "python-dotenv>=1.0.1",
+  "prompt-toolkit>=3.0.47",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "ruff>=0.5.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/your-org/xinfluencer"
+Repository = "https://github.com/your-org/xinfluencer"
+Issues = "https://github.com/your-org/xinfluencer/issues"
+
+[project.scripts]
+xinfluencer = "xinfluencer.cli:app"
+xinf = "xinfluencer.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/xinfluencer"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "RUF"]
+ignore = ["E501"]
