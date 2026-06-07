@@ -1,0 +1,40 @@
+name: Claude /security-review
+
+# Runs Anthropic's Claude Code action with the /security-review prompt on every
+# PR. Findings are posted as PR comments by the action.
+#
+# Requires: ANTHROPIC_API_KEY repo secret.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  id-token: write
+
+concurrency:
+  group: claude-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Claude security review
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: "/security-review"
+          # Limit blast radius: review-only, no writes to the repo.
+          allowed_tools: "Read,Grep,Glob,Bash(git diff*),Bash(git log*)"

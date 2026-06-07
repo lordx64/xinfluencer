@@ -1,28 +1,30 @@
+"""xinfluencer CLI entry point.
+
+Design: this is a Claude-Code-style wrapper. Run `xinfluencer` (no args) and
+you get the splash + an interactive session with Vex. Everything the agent
+can do — login, set interests, kick off autonomous mode, check status — is a
+slash command inside the session, not a subcommand of the shell.
+
+We keep a single `--duration` / `--dry-run` / `--headless` set of flags on
+the entrypoint as conveniences for power users who want to bypass the chat
+boot and jump straight into autonomous mode.
+"""
 from __future__ import annotations
 
 import asyncio
-import sys
 from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.prompt import Confirm, Prompt
-from rich.table import Table
 
 from xinfluencer import __version__
-from xinfluencer.config import (
-    DEFAULT_MODEL,
-    Config,
-    config_path,
-    load_config,
-    save_config,
-)
-from xinfluencer.interests import Interests, load_interests, save_interests
-from xinfluencer.splash import print_mini_banner, print_splash
+from xinfluencer.config import load_config
+from xinfluencer.interests import load_interests
+from xinfluencer.splash import print_splash
 
 app = typer.Typer(
     name="xinfluencer",
-    help="AI agent that re-trains your X/Twitter For-You algorithm.",
+    help="An AI agent that re-trains your X/Twitter For-You feed. Run it with no args to start.",
     add_completion=False,
     no_args_is_help=False,
     rich_markup_mode="rich",
@@ -37,188 +39,110 @@ def _version_callback(value: bool) -> None:
 
 
 @app.callback(invoke_without_command=True)
-def _root(
+def main(
     ctx: typer.Context,
     version: Optional[bool] = typer.Option(
         None, "--version", "-V", callback=_version_callback, is_eager=True, help="Show version and exit."
     ),
-) -> None:
-    """xinfluencer — your For-You feed, retrained."""
-    if ctx.invoked_subcommand is None:
-        # No subcommand → drop into the interactive menu
-        print_splash(console)
-        _interactive_menu()
-
-
-# ───────────────────────────── init ─────────────────────────────
-
-
-@app.command()
-def init() -> None:
-    """Configure your Claude API key and model preference."""
-    print_splash(console)
-    print_mini_banner(console, "first-time setup")
-
-    cfg = load_config() or Config(anthropic_api_key="", model=DEFAULT_MODEL)
-    existing = cfg.anthropic_api_key
-    if existing:
-        masked = existing[:7] + "…" + existing[-4:]
-        console.print(f"[dim]A key is already configured: {masked}[/]")
-        if not Confirm.ask("Replace it?", default=False):
-            console.print("[green]Keeping existing key.[/]")
-        else:
-            existing = ""
-
-    if not existing:
-        key = Prompt.ask(
-            "Paste your [bold cyan]ANTHROPIC_API_KEY[/]",
-            password=True,
-        ).strip()
-        if not key.startswith("sk-ant-"):
-            console.print("[yellow]warning:[/] that doesn't look like an Anthropic key — saving anyway.")
-        cfg.anthropic_api_key = key
-
-    model = Prompt.ask(
-        "Model to use",
-        default=cfg.model or DEFAULT_MODEL,
-    ).strip()
-    cfg.model = model
-
-    save_config(cfg)
-    console.print(f"\n[green]✓[/] Saved to [dim]{config_path()}[/]")
-    console.print("\nNext: [bold cyan]xinfluencer login[/] to connect your X account.")
-
-
-# ───────────────────────────── login ─────────────────────────────
-
-
-@app.command()
-def login() -> None:
-    """Open a Chromium window so you can log into X. The session is saved locally."""
-    from xinfluencer.auth import run_login_flow
-
-    print_splash(console)
-    print_mini_banner(console, "x / twitter login")
-    console.print(
-        "We will open a Chromium window. Log into your X account, then come back here.\n"
-        "[dim]Your password is never read or stored by xinfluencer — only the resulting session cookie, which lives in ~/.xinfluencer/browser_data/.[/]\n"
-    )
-    if not Confirm.ask("Open the browser now?", default=True):
-        raise typer.Exit(0)
-
-    asyncio.run(run_login_flow(console))
-
-
-@app.command()
-def logout() -> None:
-    """Delete the saved X browser session."""
-    from xinfluencer.browser import wipe_browser_state
-
-    if Confirm.ask("[red]Wipe the saved X session?[/]", default=False):
-        wipe_browser_state()
-        console.print("[green]✓[/] Session wiped.")
-
-
-# ───────────────────────────── interests ─────────────────────────────
-
-
-@app.command()
-def interests() -> None:
-    """Edit the topics you want more of, and the topics you want less of."""
-    print_splash(console)
-    print_mini_banner(console, "your interests")
-
-    ints = load_interests() or Interests()
-
-    console.print("[bold green]Topics you want MORE of[/] (one per line, empty line to finish):")
-    if ints.likes:
-        for t in ints.likes:
-            console.print(f"  [green]+[/] {t}")
-        if Confirm.ask("Clear and start over?", default=False):
-            ints.likes = []
-    new_likes = _read_lines("  + ")
-    ints.likes.extend(new_likes)
-
-    console.print("\n[bold red]Topics you want LESS of[/] (one per line, empty line to finish):")
-    if ints.dislikes:
-        for t in ints.dislikes:
-            console.print(f"  [red]-[/] {t}")
-        if Confirm.ask("Clear and start over?", default=False):
-            ints.dislikes = []
-    new_dislikes = _read_lines("  - ")
-    ints.dislikes.extend(new_dislikes)
-
-    notes = Prompt.ask(
-        "\nAny extra notes for the agent? (free-text, e.g. 'I'm a backend engineer based in Berlin')",
-        default=ints.notes or "",
-    ).strip()
-    ints.notes = notes or None
-
-    save_interests(ints)
-    console.print("\n[green]✓[/] Interests saved.")
-    _print_interests(ints)
-
-
-def _read_lines(prompt: str) -> list[str]:
-    out: list[str] = []
-    while True:
-        try:
-            line = console.input(prompt).strip()
-        except EOFError:
-            break
-        if not line:
-            break
-        out.append(line)
-    return out
-
-
-def _print_interests(ints: Interests) -> None:
-    t = Table(show_header=False, box=None, padding=(0, 2))
-    t.add_row("[green]likes[/]", ", ".join(ints.likes) if ints.likes else "[dim](none)[/]")
-    t.add_row("[red]dislikes[/]", ", ".join(ints.dislikes) if ints.dislikes else "[dim](none)[/]")
-    if ints.notes:
-        t.add_row("[cyan]notes[/]", ints.notes)
-    console.print(t)
-
-
-# ───────────────────────────── start ─────────────────────────────
-
-
-@app.command()
-def start(
-    duration: Optional[str] = typer.Option(
+    autorun: Optional[str] = typer.Option(
         None,
-        "--duration",
-        "-d",
-        help="How long to run. Examples: 30m, 4h, 2d, infinite. If omitted, you'll be asked interactively.",
+        "--autorun",
+        "-a",
+        help="Skip the chat and jump straight into autonomous mode for this duration (e.g. 30m, 4h, infinite).",
     ),
     headless: bool = typer.Option(
-        False,
-        "--headless",
-        help="Run the browser in the background. Not recommended — X is more likely to flag headless sessions.",
+        False, "--headless", help="Run the browser in the background (not recommended)."
     ),
-    dry_run: bool = typer.Option(
-        False,
-        "--dry-run",
-        help="Log every decision but don't actually click anything.",
-    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Log decisions without clicking anything."),
 ) -> None:
-    """Begin a re-training session."""
-    from xinfluencer.interactive import run_session
+    """Drop into an interactive session with Vex."""
+    if ctx.invoked_subcommand is not None:
+        return  # user explicitly invoked a subcommand below
 
     print_splash(console)
+
+    # ── power-user shortcut: --autorun jumps to autonomous mode ──
+    if autorun:
+        cfg = load_config()
+        ints = load_interests()
+        if not cfg or not cfg.anthropic_api_key:
+            console.print("[red]no API key configured.[/] start [bold]xinfluencer[/] and use [bold]/init[/].")
+            raise typer.Exit(1)
+        if not ints or (not ints.likes and not ints.dislikes):
+            console.print("[red]no interests configured.[/] start [bold]xinfluencer[/] and use [bold]/interests[/].")
+            raise typer.Exit(1)
+        from xinfluencer.interactive import run_session as run_autonomous
+        asyncio.run(
+            run_autonomous(
+                console=console,
+                config=cfg,
+                interests=ints,
+                duration=autorun,
+                headless=headless,
+                dry_run=dry_run,
+            )
+        )
+        return
+
+    # ── normal path: unified Vex session ──
     cfg = load_config()
-    if not cfg or not cfg.anthropic_api_key:
-        console.print("[red]No API key configured.[/] Run [bold]xinfluencer init[/] first.")
-        raise typer.Exit(1)
-
     ints = load_interests()
-    if not ints or (not ints.likes and not ints.dislikes):
-        console.print("[red]No interests configured.[/] Run [bold]xinfluencer interests[/] first.")
-        raise typer.Exit(1)
+    from xinfluencer.chat import run_session as run_chat_session
+    from xinfluencer.interactive import run_session as run_autonomous
 
+    while True:
+        result = asyncio.run(
+            run_chat_session(console=console, config=cfg, interests=ints, headless=headless)
+        )
+        if not result or not result.startswith("start"):
+            break
+
+        # /start was typed inside the session — kick off autonomous mode.
+        # Reload config/interests in case /init or /interests was used in the session.
+        cfg = load_config()
+        ints = load_interests()
+        if not cfg or not cfg.anthropic_api_key or not ints or (not ints.likes and not ints.dislikes):
+            console.print("[red]setup incomplete — back to chat to finish /init and /interests.[/]")
+            continue
+
+        _, _, dur = result.partition(":")
+        asyncio.run(
+            run_autonomous(
+                console=console,
+                config=cfg,
+                interests=ints,
+                duration=dur or None,
+                headless=headless,
+                dry_run=dry_run,
+            )
+        )
+        # After autonomous mode exits, drop back into chat so the user can
+        # review what happened or queue another action.
+        cfg = load_config()
+        ints = load_interests()
+
+
+# ───────────────────────────── hidden power-user subcommands ─────────────────────────────
+# These exist so power users / CI / scripts can call specific actions directly.
+# The primary UX is the unified session above — see the README. They're
+# intentionally undocumented in --help output by setting hidden=True.
+
+
+@app.command(hidden=True)
+def autonomous(
+    duration: str = typer.Option(..., "--duration", "-d"),
+    headless: bool = typer.Option(False, "--headless"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """Hidden: launch autonomous mode directly."""
+    cfg = load_config()
+    ints = load_interests()
+    if not cfg or not cfg.anthropic_api_key or not ints:
+        console.print("[red]missing config — run `xinfluencer` and use /init and /interests first.[/]")
+        raise typer.Exit(1)
+    from xinfluencer.interactive import run_session as run_autonomous_session
     asyncio.run(
-        run_session(
+        run_autonomous_session(
             console=console,
             config=cfg,
             interests=ints,
@@ -227,72 +151,6 @@ def start(
             dry_run=dry_run,
         )
     )
-
-
-# ───────────────────────────── status ─────────────────────────────
-
-
-@app.command()
-def status() -> None:
-    """Show config + last session stats + follow suggestions."""
-    print_splash(console)
-    cfg = load_config()
-    ints = load_interests()
-
-    table = Table(title="xinfluencer status", title_style="bold magenta", show_header=False, box=None)
-    table.add_column(style="cyan", no_wrap=True)
-    table.add_column()
-    table.add_row("config file", str(config_path()))
-    table.add_row("api key", "[green]configured[/]" if (cfg and cfg.anthropic_api_key) else "[red]missing[/]")
-    table.add_row("model", (cfg.model if cfg else DEFAULT_MODEL) or DEFAULT_MODEL)
-    if ints:
-        table.add_row("likes", ", ".join(ints.likes) or "[dim](none)[/]")
-        table.add_row("dislikes", ", ".join(ints.dislikes) or "[dim](none)[/]")
-    console.print(table)
-
-    from xinfluencer.config import load_suggestions
-
-    suggestions = load_suggestions()
-    if suggestions:
-        console.print("\n[bold]Follow suggestions[/] (the agent thinks you might like these accounts):")
-        for s in suggestions:
-            console.print(f"  • [cyan]@{s['handle']}[/] — {s.get('reason', '')}")
-    else:
-        console.print("\n[dim]No follow suggestions yet. Run a session to gather some.[/]")
-
-
-# ───────────────────────────── interactive menu ─────────────────────────────
-
-
-def _interactive_menu() -> None:
-    cfg = load_config()
-    ints = load_interests()
-
-    while True:
-        console.print("\n[bold]What do you want to do?[/]")
-        options = [
-            ("1", "init", "Set up your Claude API key", cfg and cfg.anthropic_api_key),
-            ("2", "login", "Log into X (one-time)", None),
-            ("3", "interests", "Edit your interests", ints and (ints.likes or ints.dislikes)),
-            ("4", "start", "Start re-training your feed", None),
-            ("5", "status", "Show status", None),
-            ("q", "quit", "Quit", None),
-        ]
-        for key, _name, desc, done in options:
-            mark = " [green]✓[/]" if done else ""
-            console.print(f"  [bold cyan]{key}[/]) {desc}{mark}")
-
-        choice = Prompt.ask("\n>", choices=["1", "2", "3", "4", "5", "q"], default="4").strip()
-        if choice == "q":
-            console.print("[dim]bye 👋[/]")
-            return
-        action = {"1": init, "2": login, "3": interests, "4": start, "5": status}[choice]
-        try:
-            action()
-        except typer.Exit:
-            pass
-        except KeyboardInterrupt:
-            console.print("\n[yellow]Interrupted.[/]")
 
 
 if __name__ == "__main__":

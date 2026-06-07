@@ -1,0 +1,84 @@
+name: OSV Scanner (weekly)
+
+# Weekly osv-scanner run across the whole repo. If anything fires, opens a
+# tracking issue with the report attached.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"  # every Monday at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Install osv-scanner
+        run: |
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run osv-scanner
+        id: scan
+        continue-on-error: true
+        run: |
+          set +e
+          osv-scanner --recursive --format=table . | tee osv-report.txt
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: osv-scanner-report
+          path: osv-report.txt
+          retention-days: 30
+
+      - name: Ensure 'security' label exists
+        if: steps.scan.outputs.exit_code != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh label create security \
+            --color B60205 \
+            --description "Security vulnerability" \
+            --force || true
+
+      - name: Open issue on findings
+        if: steps.scan.outputs.exit_code != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DATE=$(date -u +%Y-%m-%d)
+          {
+            echo "## OSV Scanner Report"
+            echo ""
+            echo "The weekly OSV scan found vulnerabilities in this repo's dependency graph."
+            echo ""
+            echo "**Workflow run:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo ""
+            echo "### Top of report"
+            echo ""
+            echo '```'
+            head -200 osv-report.txt
+            echo '```'
+            echo ""
+            echo "Full report attached as a workflow artifact: \`osv-scanner-report\`."
+          } > issue-body.md
+
+          gh issue create \
+            --title "OSV scanner: vulnerabilities detected (${DATE})" \
+            --label security \
+            --body-file issue-body.md

@@ -198,9 +198,6 @@ async def run_session(
         # Run the agent loop, with a parallel coroutine that updates the dashboard.
         stop_event = asyncio.Event()
 
-        async def observer(_stats: AgentStats) -> None:
-            return None
-
         with Live(
             _render_dashboard(agent.stats, started, deadline),
             console=console,
@@ -218,7 +215,7 @@ async def run_session(
 
             paint_task = asyncio.create_task(repaint_loop())
             try:
-                await agent.run(deadline_ts=deadline, observer=observer)
+                await agent.run(deadline_ts=deadline)
             except KeyboardInterrupt:
                 console.print("\n[yellow]Stopping…[/]")
             finally:

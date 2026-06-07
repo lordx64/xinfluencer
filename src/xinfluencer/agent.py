@@ -1,19 +1,28 @@
 """The Claude agent loop. Reads visible tweets, asks Claude to decide,
-executes the decisions in the browser, then advances the feed."""
+executes the decisions in the browser, then advances the feed.
+
+Each batch is a multi-turn tool-use loop with Claude:
+  • Vex can call memory_* tools (resolved inline, results returned to model).
+  • Vex can call action tools (like_tweet, not_interested, suggest_follow,
+    pivot_search) — these are queued and acknowledged immediately, and
+    actually executed against the browser after the model is done thinking.
+This keeps the network-bound work (clicks) sequential while letting Vex
+gather memory context however it needs to.
+"""
 from __future__ import annotations
 
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
 
 from anthropic import Anthropic
 from playwright.async_api import Page
 
+from xinfluencer import memory as vmem
 from xinfluencer.config import Config, add_suggestion
 from xinfluencer.interests import Interests
 from xinfluencer.prompts import build_batch_user_message, build_system_prompt
-from xinfluencer.tools import TOOLS
+from xinfluencer.tools import AUTONOMOUS_TOOLS
 from xinfluencer.twitter import (
     TweetSnapshot,
     ensure_for_you_tab,
@@ -27,6 +36,9 @@ from xinfluencer.twitter import (
 )
 
 
+MAX_TOOL_ITERATIONS = 5
+
+
 @dataclass
 class AgentStats:
     batches: int = 0
@@ -35,10 +47,12 @@ class AgentStats:
     not_interested: int = 0
     follow_suggestions: int = 0
     searches: int = 0
+    memory_reads: int = 0
+    memory_writes: int = 0
     errors: int = 0
     last_summary: str = ""
     suggested_handles: set[str] = field(default_factory=set)
-    recent_actions: list[str] = field(default_factory=list)  # short log lines for the dashboard
+    recent_actions: list[str] = field(default_factory=list)
 
     def push_action(self, line: str, cap: int = 12) -> None:
         self.recent_actions.append(line)
@@ -46,7 +60,10 @@ class AgentStats:
             self.recent_actions = self.recent_actions[-cap:]
 
 
-ObserverFn = Callable[[AgentStats], Awaitable[None]] | None
+@dataclass
+class ActionCall:
+    name: str
+    input: dict
 
 
 class XInfluencerAgent:
@@ -63,26 +80,19 @@ class XInfluencerAgent:
         self.page = page
         self.dry_run = dry_run
         self.client = Anthropic(api_key=config.anthropic_api_key)
-        self.system_prompt = build_system_prompt(interests)
         self.stats = AgentStats()
-        # Force a pivot back home after this many consecutive search batches.
         self._on_search_batches = 0
         self._max_search_batches = 4
 
     # ─────────────────────── main loop ───────────────────────
 
-    async def run(
-        self,
-        deadline_ts: float | None,
-        observer: ObserverFn = None,
-    ) -> None:
+    async def run(self, deadline_ts: float | None) -> None:
         await goto_home(self.page)
         await ensure_for_you_tab(self.page)
 
         while True:
             if deadline_ts is not None and time.time() > deadline_ts:
                 return
-
             try:
                 await self._run_one_batch(deadline_ts)
             except KeyboardInterrupt:
@@ -90,14 +100,10 @@ class XInfluencerAgent:
             except Exception as e:
                 self.stats.errors += 1
                 self.stats.push_action(f"[err] {type(e).__name__}: {e}")
-                # Recover by scrolling a bit and continuing.
                 try:
                     await scroll_feed(self.page, screens=1.0)
                 except Exception:
                     pass
-
-            if observer:
-                await observer(self.stats)
 
     # ─────────────────────── batches ───────────────────────
 
@@ -107,7 +113,6 @@ class XInfluencerAgent:
         self.stats.tweets_seen += len(snaps)
 
         if not snaps:
-            # Nothing to look at — scroll and try again.
             await scroll_feed(self.page, screens=1.2)
             return
 
@@ -120,46 +125,104 @@ class XInfluencerAgent:
             session_not_interested=self.stats.not_interested,
         )
 
-        decisions = await asyncio.to_thread(self._ask_claude, user_msg)
-        await self._execute(decisions, snaps)
+        # System prompt is rebuilt every batch so an updated MEMORY.md is
+        # reflected immediately.
+        system = build_system_prompt(self.interests, chat_mode=False)
+        actions, summary, pivot = await asyncio.to_thread(
+            self._claude_turn, system, user_msg
+        )
 
-        # After acting, decide where to go next.
-        if decisions.pivot_search_query:
-            await search(self.page, decisions.pivot_search_query)
+        if summary:
+            self.stats.last_summary = summary
+
+        await self._execute_actions(actions, snaps)
+
+        # Next-navigation decision: pivot search > scroll > occasionally home.
+        if pivot:
+            await search(self.page, pivot)
             self.stats.searches += 1
             self._on_search_batches += 1
-            self.stats.push_action(f"[search] {decisions.pivot_search_query}")
+            self.stats.push_action(f"[search] {pivot}")
         else:
             if self._on_search_batches >= self._max_search_batches:
-                # We've been scrolling search results — return to the For-You
-                # feed so we keep training the actual home ranker.
                 await goto_home(self.page)
                 await ensure_for_you_tab(self.page)
                 self._on_search_batches = 0
                 self.stats.push_action("[nav] back to For-You")
             await scroll_feed(self.page, screens=1.1)
 
-        if decisions.summary:
-            self.stats.last_summary = decisions.summary
+    # ─────────────────────── one multi-turn Claude exchange ───────────────────────
 
-    # ─────────────────────── claude call ───────────────────────
+    def _claude_turn(
+        self, system: str, user_msg: str
+    ) -> tuple[list[ActionCall], str, str | None]:
+        """Run a multi-turn tool exchange. Memory tools execute inline; action
+        tools are queued and ack'd. Returns (action_queue, final_text_summary,
+        pivot_search_query)."""
+        messages: list[dict] = [{"role": "user", "content": user_msg}]
+        action_queue: list[ActionCall] = []
+        text_blocks: list[str] = []
+        pivot: str | None = None
 
-    def _ask_claude(self, user_msg: str) -> "BatchDecisions":
-        resp = self.client.messages.create(
-            model=self.config.model,
-            max_tokens=2048,
-            system=self.system_prompt,
-            tools=TOOLS,
-            messages=[{"role": "user", "content": user_msg}],
-        )
-        return BatchDecisions.from_response(resp)
+        for _iter in range(MAX_TOOL_ITERATIONS):
+            resp = self.client.messages.create(
+                model=self.config.model,
+                max_tokens=2048,
+                system=system,
+                tools=AUTONOMOUS_TOOLS,
+                messages=messages,
+            )
+            messages.append({"role": "assistant", "content": resp.content})
 
-    # ─────────────────────── execution ───────────────────────
+            tool_uses = [b for b in resp.content if getattr(b, "type", None) == "tool_use"]
+            for b in resp.content:
+                if getattr(b, "type", None) == "text" and (b.text or "").strip():
+                    text_blocks.append(b.text.strip())
 
-    async def _execute(self, decisions: "BatchDecisions", snaps: list[TweetSnapshot]) -> None:
+            if resp.stop_reason != "tool_use" or not tool_uses:
+                break
+
+            tool_results = []
+            for tu in tool_uses:
+                if tu.name.startswith("memory_"):
+                    text, is_error = vmem.dispatch(tu.name, dict(tu.input))
+                    if tu.name in {"memory_read", "memory_list"}:
+                        self.stats.memory_reads += 1
+                    else:
+                        self.stats.memory_writes += 1
+                        self.stats.push_action(f"[mem] {tu.name} {tu.input.get('name','')}")
+                    tool_results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": tu.id,
+                            "content": text,
+                            "is_error": is_error,
+                        }
+                    )
+                else:
+                    # Action tool — queue for later execution against browser.
+                    action_queue.append(ActionCall(name=tu.name, input=dict(tu.input)))
+                    if tu.name == "pivot_search":
+                        q = str(tu.input.get("query", "")).strip()
+                        if q:
+                            pivot = q
+                    tool_results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": tu.id,
+                            "content": "queued — will execute after this turn",
+                        }
+                    )
+
+            messages.append({"role": "user", "content": tool_results})
+
+        return action_queue, (" ".join(text_blocks))[:240], pivot
+
+    # ─────────────────────── action execution ───────────────────────
+
+    async def _execute_actions(self, actions: list[ActionCall], snaps: list[TweetSnapshot]) -> None:
         by_index = {s.index: s for s in snaps}
-
-        for call in decisions.calls:
+        for call in actions:
             if call.name == "like_tweet":
                 idx = int(call.input.get("tweet_index", -1))
                 snap = by_index.get(idx)
@@ -169,8 +232,7 @@ class XInfluencerAgent:
                     self.stats.likes += 1
                     self.stats.push_action(f"[like!dry] @{snap.author_handle}: {call.input.get('reason','')[:60]}")
                     continue
-                ok = await like_tweet(self.page, snap)
-                if ok:
+                if await like_tweet(self.page, snap):
                     self.stats.likes += 1
                     self.stats.push_action(f"[like] @{snap.author_handle}: {call.input.get('reason','')[:60]}")
                 await human_pause(0.8, 2.2)
@@ -184,8 +246,7 @@ class XInfluencerAgent:
                     self.stats.not_interested += 1
                     self.stats.push_action(f"[ni!dry] @{snap.author_handle}: {call.input.get('reason','')[:60]}")
                     continue
-                ok = await mark_not_interested(self.page, snap)
-                if ok:
+                if await mark_not_interested(self.page, snap):
                     self.stats.not_interested += 1
                     self.stats.push_action(f"[ni] @{snap.author_handle}: {call.input.get('reason','')[:60]}")
                 await human_pause(1.0, 2.5)
@@ -201,41 +262,4 @@ class XInfluencerAgent:
                     add_suggestion(handle, reason)
                 self.stats.push_action(f"[suggest] @{handle}: {reason[:60]}")
 
-            elif call.name == "pivot_search":
-                # Handled by the runner after execution — recorded here only.
-                pass
-
-
-# ─────────────────────── response parsing ───────────────────────
-
-
-@dataclass
-class ToolCall:
-    name: str
-    input: dict
-
-
-@dataclass
-class BatchDecisions:
-    calls: list[ToolCall] = field(default_factory=list)
-    summary: str = ""
-    pivot_search_query: str | None = None
-
-    @classmethod
-    def from_response(cls, resp) -> "BatchDecisions":
-        calls: list[ToolCall] = []
-        texts: list[str] = []
-        pivot: str | None = None
-        for block in resp.content:
-            btype = getattr(block, "type", None)
-            if btype == "tool_use":
-                calls.append(ToolCall(name=block.name, input=dict(block.input)))
-                if block.name == "pivot_search":
-                    q = str(block.input.get("query", "")).strip()
-                    if q:
-                        pivot = q
-            elif btype == "text":
-                t = (block.text or "").strip()
-                if t:
-                    texts.append(t)
-        return cls(calls=calls, summary=" ".join(texts)[:240], pivot_search_query=pivot)
+            # pivot_search is handled by the main loop's navigation step.

@@ -26,6 +26,30 @@ xinfluencer start      # run the agent
 - Python 3.10+ syntax (match/case, `X | None`, etc.)
 - Type hints on all public functions
 
+## Pre-commit hooks
+
+Set up once after cloning:
+
+```bash
+pip install pre-commit
+pre-commit install
+```
+
+Hooks run on every commit:
+
+- **gitleaks** — block secrets from landing
+- **semgrep** — SAST with Python + security-audit + OWASP top-10 rules
+- **pip-audit** — Python dep CVE scan
+- **npm audit** — only fires if a JS lockfile exists
+- **ruff** — lint + format
+
+To run all hooks across all files: `pre-commit run --all-files`.
+
+## CI security
+
+- Every PR runs **Claude `/security-review`** via the Claude Code action — findings post as PR comments.
+- A weekly **OSV scanner** workflow opens a GitHub issue if any new advisory affects our deps.
+
 ## Where things live
 
 ```

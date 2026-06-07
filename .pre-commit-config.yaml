@@ -1,0 +1,76 @@
+# Pre-commit hooks for xinfluencer.
+#
+#   pip install pre-commit
+#   pre-commit install
+#
+# To run all hooks against every file (not just staged):
+#   pre-commit run --all-files
+#
+# Hooks:
+#   • gitleaks   — block secrets (API keys, tokens) from landing in commits
+#   • semgrep    — static analysis for security + correctness anti-patterns
+#   • pip-audit  — scan Python deps in pyproject.toml for known CVEs
+#   • npm audit  — local hook; only fires if package.json / lockfile changes
+#   • ruff       — lint + format
+#   • basic hygiene hooks
+
+repos:
+  # ─────────────── basic hygiene ───────────────
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=500"]
+      - id: detect-private-key
+
+  # ─────────────── secrets scanning ───────────────
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
+
+  # ─────────────── SAST / static analysis ───────────────
+  - repo: https://github.com/semgrep/pre-commit
+    rev: v1.118.0
+    hooks:
+      - id: semgrep
+        args:
+          - "--config=p/python"
+          - "--config=p/security-audit"
+          - "--config=p/owasp-top-ten"
+          - "--error"
+          - "--quiet"
+          - "--disable-version-check"
+
+  # ─────────────── Python dep CVE scan ───────────────
+  - repo: https://github.com/pypa/pip-audit
+    rev: v2.7.3
+    hooks:
+      - id: pip-audit
+        args: ["."]
+        pass_filenames: false
+
+  # ─────────────── lint / format ───────────────
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.7.4
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+      - id: ruff-format
+
+  # ─────────────── npm audit (only when JS lockfile present) ───────────────
+  # This project is currently Python-only, but we keep this hook in place so
+  # that any future JS code is automatically audited as soon as it's added.
+  - repo: local
+    hooks:
+      - id: npm-audit
+        name: npm audit (high+)
+        language: system
+        files: "^(package(-lock)?\\.json|npm-shrinkwrap\\.json)$"
+        pass_filenames: false
+        entry: bash -c 'if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then npm audit --audit-level=high; else echo "no JS lockfile — skipping"; fi'

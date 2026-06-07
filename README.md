@@ -82,20 +82,39 @@ playwright install chromium
 ## Quick start
 
 ```bash
-# 1. One-time setup — stores your Claude API key in ~/.xinfluencer/config.json
-xinfluencer init
-
-# 2. One-time login — opens a Chromium window, you log into X manually
-xinfluencer login
-
-# 3. Tell the agent what you care about (and what you don't)
-xinfluencer interests
-
-# 4. Send it
-xinfluencer start
+xinfluencer
 ```
 
-That's it. The CLI is fully interactive — you can also just run `xinfluencer` and follow the prompts.
+That's it. You get a splash, then you're in an interactive session with Vex. It's a Claude wrapper with a few agent-specific slash commands — same shape as Claude Code, except Vex has hands on your X feed.
+
+First run, Vex will walk you through setup. Subsequent runs, just talk:
+
+```
+you › look at the feed and tell me what's poisoning it
+  ⤷ read_feed()
+vex › four crypto shills, two rage-bait threads, one decent ml paper.
+      i suppressed the worst three. boss, your timeline owes me hazard pay.
+
+you › /start 4h
+```
+
+## Slash commands
+
+| inside the session | what it does |
+| --- | --- |
+| `/init` | configure your Claude API key + model |
+| `/login` | navigate this tab to X's login page; Vex waits until you reach /home |
+| `/logout` | wipe the saved X session |
+| `/interests` | edit what you want more of / less of |
+| `/feed` | shortcut: "look at the feed and tell me what you see" |
+| `/home` | jump to the For-You home feed |
+| `/start [dur]` | hand off to autonomous re-training (`/start 4h`, `/start infinite`) |
+| `/status` | show config + saved follow suggestions |
+| `/clear` | wipe chat history (memory files are preserved) |
+| `/help` | show this list |
+| `/quit` | leave |
+
+Power users: `xinfluencer --autorun 4h` skips chat and jumps straight into autonomous mode.
 
 ## How it works
 
@@ -124,18 +143,17 @@ That's it. The CLI is fully interactive — you can also just run `xinfluencer` 
 - The agent **does not post, follow, unfollow, retweet, or reply.** It only consumes content and signals preference. This is intentional — those actions affect other people.
 - Your Claude API key and your X session cookie live exclusively on your machine in `~/.xinfluencer/`.
 
-## CLI reference
+## Vex's memory
 
-| Command | What it does |
-| --- | --- |
-| `xinfluencer init` | Configure your Claude API key + model preference |
-| `xinfluencer login` | Open Chromium and let you log into X — session is saved |
-| `xinfluencer interests` | Edit the topics you want **more** of and topics you want **less** of |
-| `xinfluencer start` | Begin a re-training session (interactive — asks duration) |
-| `xinfluencer start --duration 4h` | Non-interactive — run for 4 hours |
-| `xinfluencer start --duration infinite` | Run until killed |
-| `xinfluencer status` | Show config, last run stats, follow suggestions |
-| `xinfluencer logout` | Wipe the saved browser session |
+Vex has a persistent memory at `~/.xinfluencer/memory/`. It survives across sessions. Over time, Vex builds up:
+
+- `MEMORY.md` — its own index of what it knows
+- `boss_profile.md` — what it's learned about you beyond the official interests list
+- `accounts_seen.md` — append-only log of high-signal authors it's come across
+- `topic_log.md` — running tally of which dislikes keep reappearing in your feed
+- `playbook.md` — its own notes on what queries work, which handles are always trash, etc.
+
+You can read these files. You can edit them. They're just markdown — Vex treats them as ground truth at the start of every session.
 
 ## Contributing
 
